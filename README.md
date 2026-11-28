@@ -1,236 +1,410 @@
 # AulaNexo — Plataforma de Cursos LMS
 
-**Proyecto Semestral · Redes de Computadoras (8410) · II semestre 2026**
+**Proyecto semestral de Redes de Computadoras (8410) · II semestre de 2026**
 
-Aplicación web académica con usuarios, cursos, matrículas, progreso de lecciones y notas. Proyecto separado de cualquier laboratorio anterior. Basado en el tema y en el direccionamiento del adelanto del equipo.
+## 1. Presentación del proyecto
 
-## Qué contiene
+Desarrollamos **AulaNexo**, una plataforma web académica de gestión de cursos que utilizamos como caso práctico para desplegar y evaluar una infraestructura de redes con Docker. Nuestro propósito principal en este semestral es demostrar la comunicación y la separación entre servicios, la resolución de nombres, el acceso administrativo seguro, el monitoreo y el balanceo de carga.
 
-- **Frontend React + Vite**, responsive: inicio de sesión, panel, catálogo, matrículas, progreso, notas y gestión docente.
-- **API REST Node.js + Express**: autenticación por cookies HTTP-only, contraseñas con hash, validaciones y roles `estudiante`, `docente` y `admin`.
-- **PostgreSQL**: usuarios, cursos, lecciones, matrículas, progreso y calificaciones. Datos iniciales de prueba.
-- **NGINX reverse proxy**: único puerto HTTP en el host y balanceo **round-robin** para **2 frontend + 2 backend**.
-- **4 subredes Docker** del adelanto, con IPAM y acceso restringido para frontend, backend y datos.
-- **dnsmasq** propio para consultas de nombres `*.lms.internal`.
-- **Servidor bastión SSH** opcional de dos interfaces, acceso únicamente por llave Ed25519.
-- **tcpdump** opcional para observar tráfico de una réplica de API.
-- Secretos generados en el equipo local, fuera del control de versiones.
+La aplicación contempla usuarios con roles de estudiante, docente y administrador, además de cursos, matrículas, lecciones, progreso y calificaciones. La desplegamos localmente en nuestra computadora Ubuntu de pruebas, identificada como **Kellymon**. No presentamos este entorno como una instalación pública o de producción.
 
-## 1. Instalación en Ubuntu (Kellymon)
+## 2. Tecnologías utilizadas
 
-Requiere Docker Engine, Docker Compose v2, `unzip` y `openssl`; `ssh-keygen` (paquete `openssh-client`) solo para activar el bastión SSH. **No instales nada todavía si estás siguiendo los pasos guiados en la conversación.**
+| Capa o función        | Tecnología                          | Uso en nuestro proyecto                                                       |
+| --------------------- | ----------------------------------- | ----------------------------------------------------------------------------- |
+| Interfaz web          | React, Vite y NGINX                 | Servimos el frontend en dos contenedores.                                     |
+| API                   | Node.js y Express                   | Atendemos las operaciones de la plataforma con dos réplicas.                  |
+| Base de datos         | PostgreSQL 16                       | Almacenamos los datos del LMS en un servicio sin puerto publicado en el host. |
+| Proxy inverso         | NGINX                               | Recibimos solicitudes HTTP y distribuimos el tráfico hacia frontend y API.    |
+| Redes                 | Docker Compose, redes bridge e IPAM | Definimos cuatro subredes y direcciones IPv4.                                 |
+| DNS interno           | dnsmasq                             | Resolvemos los nombres del dominio interno `lms.internal`.                    |
+| Acceso administrativo | OpenSSH y llaves Ed25519            | Entramos al bastión y realizamos un salto SSH hacia un servidor interno.      |
+| Monitoreo             | tcpdump                             | Capturamos paquetes entre el backend y PostgreSQL.                            |
+| Control de versiones  | Git                                 | Mantenemos un repositorio exclusivo para AulaNexo.                            |
 
-```bash
-unzip Plataforma_Cursos_LMS.zip
-cd Plataforma_Cursos_LMS
-bash scripts/preparar.sh
-# Revisar antes de crear redes, particularmente si hay otras prácticas Docker:
-docker compose -f compose.yml config
-# Crear imágenes y contenedores:
-docker compose -f compose.yml up -d --build
-# Comprobar servicios:
-docker compose -f compose.yml ps
-bash scripts/pruebas.sh
+## 3. Arquitectura implementada
+
+```text
+Navegador de Kellymon
+http://127.0.0.1:18090
+         |
+         v
+NGINX — proxy inverso
+DMZ: 172.16.0.130
+    |                         |
+    v                         v
+RED FRONTEND               RED BACKEND
+172.16.0.0/26              172.16.0.64/26
+  frontend1 .2               backend1 .66
+  frontend2 .3               backend2 .67
+  proxy     .4               proxy     .68
+  DNS       .5               DNS       .70
+                             bastion   .71
+                             ssh-interno .72
+                                |
+                                v
+                           RED DE DATOS
+                           172.16.0.160/28
+                           PostgreSQL .162
+                           backend1    .163
+                           backend2    .164
+
+BASTIÓN SSH
+DMZ: 172.16.0.131  <-->  Backend: 172.16.0.71
+
+DNS INTERNO
+Frontend: 172.16.0.5  |  Backend: 172.16.0.70
 ```
 
-En el navegador de **la misma máquina Ubuntu** abre:
+El proxy se conecta a las redes necesarias para llegar al frontend y a la API. Las dos réplicas de la API tienen una interfaz adicional en la red de datos. El bastión se conecta a DMZ y Backend, pero no directamente a Datos. El servidor `ssh-interno` permanece en Backend y no publica el puerto SSH en Kellymon.
 
-**http://127.0.0.1:18090**
+### 3.1. Direccionamiento VLSM
 
-La primera construcción necesita acceso a Docker Hub y npm. No se incluyen dependencias descargadas, ni credenciales.
+Conservamos el direccionamiento utilizado durante la implementación y las pruebas:
 
-### Acceso a la demostración
+| Zona     | Subred            | Gateway        | Direcciones de los servicios                                                                   |
+| -------- | ----------------- | -------------- | ---------------------------------------------------------------------------------------------- |
+| Frontend | `172.16.0.0/26`   | `172.16.0.1`   | `frontend1` `.2`, `frontend2` `.3`, proxy `.4`, DNS `.5`                                       |
+| Backend  | `172.16.0.64/26`  | `172.16.0.65`  | `backend1` `.66`, `backend2` `.67`, proxy `.68`, DNS `.70`, bastión `.71`, `ssh-interno` `.72` |
+| DMZ      | `172.16.0.128/27` | `172.16.0.129` | Proxy `.130`, bastión `.131`                                                                   |
+| Datos    | `172.16.0.160/28` | `172.16.0.161` | PostgreSQL `.162`, backend1 `.163`, backend2 `.164`                                            |
 
-El instalador `scripts/preparar.sh` genera una **contraseña aleatoria local**, no incluida en el ZIP ni en Git. Para verla en tu Ubuntu:
+En Docker, las redes Frontend, Backend y Datos tienen `internal: true`; la DMZ no. La separación entre redes y las conexiones asignadas a cada contenedor son parte de nuestro diseño de aislamiento.
+
+**Observación académica sobre capacidad:** en el adelanto se mencionaron 30 hosts para DMZ y 14 para Datos. Una `/27` dispone de 30 direcciones de host utilizables y una `/28` de 14, **incluida la dirección que asignamos al gateway**. Por tanto, si se exigen 30 dispositivos finales más su gateway en DMZ y 14 más su gateway en Datos, este direccionamiento no alcanza: quedarían 29 y 13 direcciones respectivamente. No hemos modificado estas subredes porque son las que utilizamos y verificamos; debemos resolver esta discrepancia con el requisito académico antes de afirmar que la capacidad solicitada está cubierta.
+
+### 3.2. Puertos y exposición
+
+| Servicio             | Puerto del servicio     | Acceso desde el host |
+| -------------------- | ----------------------- | -------------------- |
+| Proxy NGINX          | 80/TCP                  | `127.0.0.1:18090`    |
+| Bastión SSH          | 22/TCP                  | `127.0.0.1:18222`    |
+| Frontend 1 y 2       | HTTP interno            | Sin puerto publicado |
+| Backend 1 y 2        | 5000/TCP                | Sin puerto publicado |
+| PostgreSQL           | 5432/TCP                | Sin puerto publicado |
+| DNS                  | 53/TCP y UDP            | Sin puerto publicado |
+| Servidor SSH interno | 22/TCP                  | Sin puerto publicado |
+| Monitor              | No requiere publicación | Sin puerto publicado |
+
+Los puertos `18090` y `18222` se vinculan a `127.0.0.1`, por lo que los utilizamos desde Kellymon. No hemos habilitado acceso público a la plataforma ni HTTPS.
+
+## 4. Servicios desplegados
+
+En la auditoría de Docker Compose comprobamos **10 contenedores en ejecución**:
+
+| Servicio      | Función                     | Estado observado |
+| ------------- | --------------------------- | ---------------- |
+| `proxy`       | Proxy inverso y balanceo    | `Up`             |
+| `frontend1`   | Primera réplica web         | `Up (healthy)`   |
+| `frontend2`   | Segunda réplica web         | `Up (healthy)`   |
+| `backend1`    | Primera réplica de API      | `Up (healthy)`   |
+| `backend2`    | Segunda réplica de API      | `Up (healthy)`   |
+| `db`          | PostgreSQL                  | `Up (healthy)`   |
+| `dns`         | dnsmasq                     | `Up`             |
+| `bastion`     | Acceso SSH a la red interna | `Up`             |
+| `ssh-interno` | Destino para salto SSH      | `Up`             |
+| `monitor`     | Captura de paquetes         | `Up`             |
+
+Los servicios sin indicador `healthy` estaban en ejecución, aunque su salida no mostraba un healthcheck. La auditoría también confirmó que el archivo Compose combinado era válido.
+
+## 5. Preparación e inicio del proyecto
+
+### 5.1. Requisitos
+
+Para instalar nuestra infraestructura desde el código fuente necesitamos Ubuntu con Docker Engine y Docker Compose v2, además de Bash, OpenSSL y un cliente OpenSSH con `ssh-keygen`. La construcción inicial de las imágenes puede requerir conexión para descargar imágenes y dependencias. Los comandos de pruebas utilizan también `curl` y, en algunas comprobaciones, la imagen `busybox:1.36`.
+
+**Ruta utilizada en nuestra computadora:** `~/Plataforma_Cursos_LMS`.
+
+### 5.2. Preparación inicial
+
+Desde la carpeta del proyecto ejecutamos el instalador de secretos y llaves:
+
+```bash
+cd ~/Plataforma_Cursos_LMS
+bash scripts/preparar.sh
+```
+
+Este paso genera datos locales sensibles dentro de `secrets/`, que no compartimos por Git. La contraseña de las cuentas de demostración se puede consultar **únicamente en nuestra computadora** con:
 
 ```bash
 cat secrets/demo_password.txt
 ```
 
-Usa esa misma contraseña para iniciar sesión con estos usuarios creados automáticamente la primera vez:
+No incluimos la contraseña en este documento ni la copiamos al repositorio.
 
-| Perfil | Correo | Acciones |
-|---|---|---|
-| Estudiante | `estudiante@lms.local` | Matricularse, completar lecciones, consultar notas |
-| Estudiante 2 | `estudiante2@lms.local` | Recorrer cursos desde otra cuenta |
-| Docente | `docente@lms.local` | Crear cursos, agregar lecciones, calificar |
-| Docente 2 | `docente2@lms.local` | Gestionar sus cursos |
-| Administrador | `admin@lms.local` | Consultar todos los cursos y usuarios; gestionar |
+### 5.3. Inicio completo de los diez servicios
 
-**IMPORTANTE:** las cuentas son de laboratorio, NO para exponerse a Internet. La API verifica roles; no se deben compartir secretos ni copiar `secrets/` al repositorio.
+Nuestra implementación utiliza **dos archivos Compose**: `compose.yml` y `compose.ssh-interno.yml`. Además, habilitamos los perfiles `seguridad` y `monitoreo`.
 
-## 2. Arquitectura
-
-```text
-                 Navegador (127.0.0.1:18090)
-                             |
-                  NGINX proxy 172.16.0.130
-                       DMZ .128/27
-                       /           \
-           red frontend             red backend
-         172.16.0.0/26             172.16.0.64/26
-            /       \               /          \
-         React 1  React 2         API 1      API 2
-           .2       .3            .66        .67
-                                   \          /
-                                   red datos
-                                 172.16.0.160/28
-                                PostgreSQL .162
-```
-
-**Nota:** para que el proxy pueda balancear ambas capas, NGINX tiene interfaces adicionales `.4` (frontend) y `.68` (backend). Las APIs tienen interfaces en backend y datos (`.163` y `.164`) para acceder a PostgreSQL. Ninguna base de datos ni API publica puertos del host.
-
-### Direccionamiento del adelanto
-
-| Zona | CIDR | Gateway | Servicios principales | Exposición |
-|---|---|---|---|---|
-| Frontend | `172.16.0.0/26` | `172.16.0.1` | Frontend 1 `.2`, Frontend 2 `.3`, proxy `.4`, DNS `.5` | Red interna |
-| Backend | `172.16.0.64/26` | `172.16.0.65` | API 1 `.66`, API 2 `.67`, proxy `.68`, DNS `.70`, bastión `.71` | Red interna |
-| DMZ | `172.16.0.128/27` | `172.16.0.129` | NGINX `.130`, bastión `.131` | HTTP por loopback únicamente |
-| Datos | `172.16.0.160/28` | `172.16.0.161` | PostgreSQL `.162`, API 1 `.163`, API 2 `.164` | Red `internal: true` |
-
-**Revisión académica necesaria:** el adelanto dice «30 hosts para DMZ» y «14 para datos»; al reservar además IP de gateway, `/27` deja 29 direcciones asignables y `/28` deja 13. Las IP y subredes del adelanto se respetaron para iniciar, pues el despliegue real usa muchas menos. Si el profesor exige **30 y 14 equipos simultáneos + gateway**, habrá que ampliar las dos subredes y mover Datos a otro bloque; no se debe presentar la capacidad del adelanto como suficiente sin esa corrección.
-
-### Puertos
-
-| Servicio | Puerto interno | Publicado en host |
-|---|---:|---|
-| NGINX | 80 | `127.0.0.1:18090` |
-| Frontend 1 y 2 | 3000 | No |
-| API 1 y 2 | 5000 | No |
-| PostgreSQL | 5432 | No |
-| DNS interno | 53 TCP/UDP | No |
-| Bastión (perfil optativo) | 22 | `127.0.0.1:18222` |
-
-> Si necesitan acceso desde otro equipo del aula, habrá que cambiar explícitamente el bind del puerto y configurar firewall y HTTPS. **No dejar `COOKIE_SECURE=false` en un despliegue público.**
-
-## 3. Pruebas y evidencias para el profesor
+Creamos el script `scripts/iniciar_aulanexo.sh` para concentrar ese arranque:
 
 ```bash
-# Verificar servicios y HTTP
-bash scripts/pruebas.sh
-
-# En una terminal, comprobar balanceo de ambas réplicas backend:
-for i in $(seq 1 8); do curl -sI http://127.0.0.1:18090/api/health | grep -i 'x-lms-api-replica'; done
-
-# Balanceo de frontend:
-for i in $(seq 1 8); do curl -sI http://127.0.0.1:18090/ | grep -i 'x-lms-frontend-replica'; done
-
-# DNS interno (consulta explícita a dnsmasq):
-docker compose -f compose.yml exec dns nslookup api.lms.internal 127.0.0.1
-
-# IPAM y aislamiento:
-docker network inspect lms-semestral-8410_frontend lms-semestral-8410_backend lms-semestral-8410_dmz lms-semestral-8410_datos \
-  --format 'Red={{.Name}} Interna={{.Internal}} CIDR={{range .IPAM.Config}}{{.Subnet}} GW={{.Gateway}}{{end}}'
+cd ~/Plataforma_Cursos_LMS
+./scripts/iniciar_aulanexo.sh
 ```
 
-Para demostrar que frontend **no tiene acceso directo a PostgreSQL**, por ejemplo:
+El script valida la configuración, ejecuta la construcción y el arranque con Docker Compose, y muestra el estado de los contenedores. **Comprobamos su sintaxis con `bash -n`; todavía no hemos hecho una instalación limpia de extremo a extremo usando únicamente este script en otra computadora.**
+
+Su comando principal es equivalente a:
 
 ```bash
-# BusyBox temporal comparte la red de frontend1; no altera su contenedor.
-docker run --rm --network "container:$(docker compose -f compose.yml ps -q frontend1)" \
-  busybox:1.36 sh -c 'nc -z -w 3 172.16.0.162 5432; echo "Frontend a DB: exit=$?"'
-# Resultado esperado: salida diferente de 0.
+docker compose \
+  -f compose.yml \
+  -f compose.ssh-interno.yml \
+  --profile seguridad \
+  --profile monitoreo \
+  up -d --build
 ```
 
-### Bastión SSH (etapa de seguridad)
+### 5.4. Verificación del despliegue
 
 ```bash
-docker compose -f compose.yml --profile seguridad up -d --build bastion
-ssh -i secrets/id_ed25519_lms -p 18222 adminlms@127.0.0.1
+cd ~/Plataforma_Cursos_LMS
+
+docker compose \
+  -f compose.yml \
+  -f compose.ssh-interno.yml \
+  --profile seguridad \
+  --profile monitoreo \
+  config --quiet
+
+docker compose \
+  -f compose.yml \
+  -f compose.ssh-interno.yml \
+  --profile seguridad \
+  --profile monitoreo \
+  ps -a
+
+curl -s -o /dev/null -w 'HTTP: %{http_code}\n' http://127.0.0.1:18090/
+curl -s http://127.0.0.1:18090/api/health
 ```
 
-El bastión comparte **DMZ y backend**, pero no la red de datos. La autenticación por contraseña está deshabilitada; solo se acepta la llave generada al instalar. Comprueba desde el bastión que resuelve `backend1` o realiza una consulta a su endpoint `/api/health`.
+En nuestra prueba obtuvimos **HTTP 200** para la página y esta respuesta de la API:
 
-### Monitoreo con tcpdump (etapa de monitoreo)
+```json
+{"ok":true,"service":"aulanexo-api","db":"connected"}
+```
+
+La aplicación web se abre localmente en **http://127.0.0.1:18090**.
+
+## 6. Pruebas de red que realizamos
+
+Las siguientes son verificaciones ejecutadas con resultados observados; las incluimos para repetirlas durante la demostración y obtener las capturas de evidencia.
+
+### 6.1. Aislamiento entre Frontend y PostgreSQL
+
+Ejecutamos conexiones TCP hacia `172.16.0.162:5432` compartiendo el espacio de red de cada contenedor:
 
 ```bash
-docker compose -f compose.yml --profile monitoreo up -d --build monitor
-# Terminal A: escuchar la red del proceso backend1
-docker compose -f compose.yml --profile monitoreo exec monitor tcpdump -n -i any -c 8 tcp port 5000
-# Terminal B: generar tráfico
-for i in $(seq 1 20); do curl -s http://127.0.0.1:18090/api/health > /dev/null; done
+cd ~/Plataforma_Cursos_LMS
+
+docker run --rm \
+  --network "container:$(docker compose -f compose.yml ps -q frontend1)" \
+  busybox:1.36 sh -c \
+  'nc -z -w 3 172.16.0.162 5432; echo "Frontend a DB: exit=$?"'
+
+docker run --rm \
+  --network "container:$(docker compose -f compose.yml ps -q backend1)" \
+  busybox:1.36 sh -c \
+  'nc -z -w 3 172.16.0.162 5432; echo "Backend a DB: exit=$?"'
 ```
 
-Monitoreo utiliza **el espacio de red del backend1**; así observa tráfico auténtico de la API y no el tráfico ajeno en un bridge conmutado.
+**Resultados obtenidos:** `Frontend a DB: exit=1` y `Backend a DB: exit=0`. Comprobamos que, en estas condiciones, el frontend no estableció conexión directa con PostgreSQL, mientras que el backend sí pudo hacerlo.
 
-## 4. Código y endpoints
+### 6.2. DNS interno con dnsmasq
 
-| Método | Endpoint | Función |
-|---|---|---|
-| GET | `/api/health` | Salud API + base de datos |
-| POST | `/api/auth/login` | Autenticación y cookie segura para localhost |
-| POST | `/api/auth/logout` | Cerrar sesión |
-| GET | `/api/auth/me` | Usuario autenticado |
-| GET | `/api/dashboard` | Resumen según rol |
-| GET | `/api/courses` | Catálogo |
-| GET | `/api/courses/:id` | Curso, lecciones y notas propias |
-| POST | `/api/courses/:id/enroll` | Matrícula de estudiante |
-| POST | `/api/lessons/:id/complete` | Marcar lección como completada |
-| GET | `/api/me/grades` | Notas del estudiante |
-| GET | `/api/manage/courses` | Cursos del docente |
-| POST | `/api/manage/courses` | Crear curso (docente/admin) |
-| POST | `/api/manage/courses/:id/lessons` | Crear lección |
-| GET | `/api/manage/courses/:id/students` | Lista de matriculados |
-| POST | `/api/manage/courses/:id/grades` | Agregar/actualizar calificación |
-| GET | `/api/admin/users` | Consulta de usuarios (admin) |
+Al principio nuestras consultas no respondían. Corregimos la configuración de `infra/dns/dnsmasq.conf`, eliminando las opciones `listen-address=0.0.0.0` y `bind-dynamic`, y reconstruimos el servicio DNS. Posteriormente comprobamos estas resoluciones IPv4 (`A`):
 
-## 5. Carpetas
+| Consulta desde | Servidor DNS consultado | Nombre                  | Respuesta obtenida |
+| -------------- | ----------------------- | ----------------------- | ------------------ |
+| Frontend       | `172.16.0.5`            | `frontend.lms.internal` | `172.16.0.2`       |
+| Backend        | `172.16.0.70`           | `api.lms.internal`      | `172.16.0.66`      |
+| Frontend       | `172.16.0.5`            | `datos.lms.internal`    | `172.16.0.162`     |
+
+Comandos para repetir esas consultas:
+
+```bash
+cd ~/Plataforma_Cursos_LMS
+
+docker run --rm \
+  --network "container:$(docker compose -f compose.yml ps -q frontend1)" \
+  busybox:1.36 nslookup -type=A frontend.lms.internal 172.16.0.5
+
+docker run --rm \
+  --network "container:$(docker compose -f compose.yml ps -q backend1)" \
+  busybox:1.36 nslookup -type=A api.lms.internal 172.16.0.70
+
+docker run --rm \
+  --network "container:$(docker compose -f compose.yml ps -q frontend1)" \
+  busybox:1.36 nslookup -type=A datos.lms.internal 172.16.0.5
+```
+
+Resolver un nombre DNS no concede acceso al puerto del servicio; el aislamiento se verificó por separado.
+
+### 6.3. Bastión SSH y salto a la red Backend
+
+Entramos al bastión mediante una llave Ed25519 como usuario `adminlms`, por el puerto local `18222`, sin autenticación interactiva por contraseña. También comprobamos sus dos direcciones IP y su conectividad:
+
+- DMZ: `172.16.0.131`.
+- Backend: `172.16.0.71`.
+- Conexión del bastión a API `172.16.0.66:5000`: correcta.
+- Conexión del bastión a PostgreSQL `172.16.0.162:5432`: `exit=1`.
+
+Para demostrar el **salto SSH real**, agregamos `ssh-interno` (`172.16.0.72`) mediante `compose.ssh-interno.yml` y utilizamos el bastión como intermediario. Este servidor interno no publica el puerto SSH al host.
+
+```bash
+cd ~/Plataforma_Cursos_LMS
+
+ssh \
+  -i "$PWD/secrets/id_ed25519_lms" \
+  -o IdentitiesOnly=yes \
+  -o BatchMode=yes \
+  -o StrictHostKeyChecking=accept-new \
+  -o ProxyCommand="ssh -i $PWD/secrets/id_ed25519_lms -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new -p 18222 -W %h:%p adminlms@127.0.0.1" \
+  adminlms@172.16.0.72 \
+  'echo "SALTO SSH EXITOSO"; whoami; hostname'
+```
+
+**Resultado observado:** `SALTO SSH EXITOSO`, usuario `adminlms` y nombre de host del contenedor de destino. Para esta demostración usamos las claves autorizadas que ya preparamos; para un escenario productivo definiríamos credenciales y políticas de administración separadas.
+
+### 6.4. Monitoreo de tráfico con tcpdump
+
+El contenedor `monitor` comparte el espacio de red de `backend1`. Capturamos tráfico TCP entre `172.16.0.163` (interfaz de Datos de backend1) y `172.16.0.162:5432` (PostgreSQL).
+
+```bash
+cd ~/Plataforma_Cursos_LMS
+
+docker compose -f compose.yml --profile monitoreo \
+  exec -T monitor sh -c '
+    timeout 12 tcpdump -i any -nn -l -c 4 \
+      "host 172.16.0.162 and tcp port 5432" &
+    CAPTURA=$!
+    sleep 2
+    nc -z -w 3 172.16.0.162 5432 && echo "Conexion a PostgreSQL: OK"
+    wait "$CAPTURA"
+  '
+```
+
+**Resultado obtenido:** `4 packets captured`, `0 packets dropped by kernel` y `Conexion a PostgreSQL: OK`. La advertencia sobre el modo promiscuo de la interfaz `any` no impidió la captura.
+
+### 6.5. Balanceo del frontend
+
+NGINX respondió a diez solicitudes consecutivas alternando entre dos identificadores distintos de réplica. Observamos **5 respuestas de frontend1 y 5 de frontend2**.
+
+```bash
+cd ~/Plataforma_Cursos_LMS
+
+for i in $(seq 1 10); do
+  echo -n "Solicitud $i: "
+  curl -sI http://127.0.0.1:18090/ \
+    | grep -i '^X-LMS-Frontend-Replica:'
+done
+```
+
+### 6.6. Balanceo del backend
+
+El proxy también repartió diez solicitudes a `/api/health`: **5 respuestas de `backend1` y 5 de `backend2`**.
+
+```bash
+cd ~/Plataforma_Cursos_LMS
+
+for i in $(seq 1 10); do
+  echo -n "Solicitud $i: "
+  curl -sD - -o /dev/null \
+    http://127.0.0.1:18090/api/health \
+    | grep -i '^X-LMS-API-Replica:'
+done
+```
+
+La distribución 5/5 corresponde a esa prueba de diez peticiones; no la presentamos como una garantía de distribución idéntica bajo todas las cargas.
+
+## 7. Aplicación y cuentas de demostración
+
+Contamos con perfiles de prueba descritos en la versión inicial del proyecto:
+
+| Rol           | Usuario de laboratorio  |
+| ------------- | ----------------------- |
+| Estudiante    | `estudiante@lms.local`  |
+| Estudiante 2  | `estudiante2@lms.local` |
+| Docente       | `docente@lms.local`     |
+| Docente 2     | `docente2@lms.local`    |
+| Administrador | `admin@lms.local`       |
+
+Las credenciales son locales y no deben publicarse. La API cuenta con una ruta de salud comprobada (`GET /api/health`). El código está organizado en componentes y páginas de React, y en rutas, controladores, modelos y middleware para el backend.
+
+**Alcance funcional actual:** priorizamos los objetivos de Redes. La creación adicional de usuarios y la edición de lecciones desde la interfaz todavía requieren mejoras; no las presentamos como funciones terminadas. Tampoco afirmamos que cada flujo de usuario haya pasado una prueba funcional completa.
+
+## 8. Organización de los archivos
 
 ```text
 Plataforma_Cursos_LMS/
-├── frontend/             # React, Vite y NGINX interno
-├── backend/              # API REST Express y roles
-├── db/                   # SQL relacional
+├── .dockerignore
+├── .env.example
+├── .gitignore
+├── README.md
+├── compose.yml
+├── compose.ssh-interno.yml
+├── frontend/
+│   ├── src/
+│   │   ├── components/
+│   │   ├── contexts/
+│   │   └── pages/
+│   └── ...
+├── backend/
+│   └── src/
+│       ├── config/
+│       ├── controllers/
+│       ├── middlewares/
+│       ├── models/
+│       └── routes/
+├── db/
+│   └── 001-schema.sql
 ├── infra/
-│   ├── proxy/            # NGINX reverse proxy y balanceo
-│   ├── dns/              # dnsmasq
-│   ├── bastion/          # SSH Ed25519 sin contraseña
-│   └── monitor/          # tcpdump para evidencias
-├── scripts/              # Preparar claves, secretos y pruebas
-├── docs/                 # Documentación y checklist
-├── compose.yml           # Stack completo de contenedores
-└── .env.example          # Solo puertos; NO contraseñas
+│   ├── bastion/
+│   ├── dns/
+│   ├── monitor/
+│   └── proxy/
+├── scripts/
+│   ├── preparar.sh
+│   ├── iniciar_aulanexo.sh
+│   └── pruebas.sh
+├── docs/
+└── secrets/
+    └── .gitkeep
 ```
 
-## 6. Seguridad y mantenimiento
+La carpeta `secrets/` contiene además archivos locales que ignoramos en Git; en este árbol mostramos únicamente `.gitkeep`, que sí forma parte del repositorio.
 
-- Los secretos se crean localmente en `secrets/` y están excluidos mediante `.gitignore`.
-- `JWT_SECRET`, la contraseña de PostgreSQL y la contraseña de cuentas demo se entregan con **Docker Compose secrets**.
-- Cookies HttpOnly, SameSite Strict, inicio de sesión con límite de intentos, verificación de roles y SQL parametrizado.
-- Solo NGINX publica HTTP hacia `127.0.0.1`, a propósito para la demostración local.
-- `internal: true` restringe la salida externa de frontend, backend y datos. La **falta de red compartida** impide frontend→DB.
-- SSH mediante Ed25519, sin autenticación por contraseña, habilitable en perfil opcional.
-- Monitoreo con `tcpdump` requiere privilegios `NET_RAW`/`NET_ADMIN`, limitado al contenedor de monitoreo.
-- El entorno está pensado para un **laboratorio local**, no para producción en Internet. Para producción: TLS real, mecanismos CSRF complementarios, registro de auditoría y despliegue en un servidor administrado.
+## 9. Seguridad, datos y control de versiones
 
-### Ver errores
+- Mantenemos los secretos y las llaves SSH privadas en archivos locales ignorados mediante `.gitignore`, junto con `.env`.
+- Comprobamos con `git check-ignore` la exclusión de `secrets/id_ed25519_lms`, `secrets/db_password.txt`, `secrets/jwt_secret.txt` y el respaldo de `dnsmasq.conf`.
+- Antes del primer commit verificamos que Git solo detectaba `secrets/.gitkeep` dentro de `secrets/`.
+- Creamos un **repositorio Git exclusivo para AulaNexo**, ubicado en `/home/kellymon/Plataforma_Cursos_LMS`, separado del repositorio que existía en la carpeta personal.
+- Registramos el primer commit local: `2e329be` — `Inicializar AulaNexo con infraestructura de redes`.
+- Al cerrar la auditoría de Git, el árbol de trabajo estaba limpio. **No hemos confirmado una publicación remota del repositorio.**
+- PostgreSQL no publica el puerto `5432` en el host y, en las pruebas realizadas, frontend y bastión no consiguieron conectarse directamente a él.
+- Ejecutamos el sistema en HTTP sobre loopback para demostración local. No documentamos TLS/HTTPS como implementado.
+
+### Conservación de los datos
+
+Contamos con un respaldo local previo de código y un volcado de PostgreSQL; esa copia no forma parte de Git ni reemplaza una estrategia formal de recuperación. Para detener el proyecto sin solicitar la eliminación de sus volúmenes usamos:
 
 ```bash
-docker compose -f compose.yml ps
-docker compose -f compose.yml logs --tail 80 backend1
-docker compose -f compose.yml logs --tail 80 proxy
+cd ~/Plataforma_Cursos_LMS
+
+docker compose \
+  -f compose.yml \
+  -f compose.ssh-interno.yml \
+  --profile seguridad \
+  --profile monitoreo \
+  down
 ```
 
-### Detener (sin eliminar datos)
+**No ejecutamos `docker compose down -v`**, ya que esa opción elimina los volúmenes declarados y puede causar la pérdida de la base de datos.
 
-```bash
-docker compose -f compose.yml down
+
+
 ```
 
-**No** uses `down -v` si quieres conservar las matrículas, usuarios y notas.
-
-## 7. Lo que queda por validar con el grupo
-
-La carpeta incluye una **implementación lista para instalar**, pero **no** puede darse por probado un despliegue en el Ubuntu del grupo sin ejecutarlo allí. Aún hay que:
-
-1. Instalar y probar todos los contenedores en Kellymon (ver logs, salud e interfaz).
-2. Guardar capturas de DNS, SSH, tcpdump, aislamiento y réplicas.
-3. Comprobar si hay conflicto de subredes Docker con redes anteriores (sin borrarlas).
-4. Revisar con el profesor la capacidad nominal de DMZ y Datos en la tabla VLSM.
-5. Actualizar diagrama de Packet Tracer, elaborar el PDF y presentación del semestral.
-6. Subir código limpio al repositorio propio del equipo sin los secretos y documentar aportes.
-
----
-
-**Créditos del tema y direccionamiento:** proyecto de plataforma de cursos LMS basado en `Semestral_Adelanto.pdf`; requisitos del curso según `ENUNCIADO.md`. Datos de docentes, estudiantes y cursos de demostración son ficticios.
+```
