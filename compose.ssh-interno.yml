@@ -1,0 +1,10 @@
+services:
+  ssh-interno:
+    profiles: [seguridad]
+    image: lms-semestral-8410-bastion:local
+    secrets:
+      - authorized_keys
+    networks:
+      backend:
+        ipv4_address: 172.16.0.72
+    restart: unless-stopped

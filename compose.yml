@@ -1,0 +1,205 @@
+name: lms-semestral-8410
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: lmsdb
+      POSTGRES_USER: lms
+      POSTGRES_PASSWORD_FILE: /run/secrets/db_password
+    secrets: [db_password]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./db/001-schema.sql:/docker-entrypoint-initdb.d/001-schema.sql:ro
+    networks:
+      datos:
+        ipv4_address: 172.16.0.162
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U lms -d lmsdb"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+    restart: unless-stopped
+
+  backend1:
+    user: "1000:1000"
+    build: ./backend
+    image: lms-semestral-8410-backend:local
+    environment:
+      DB_HOST: db
+      DB_PORT: "5432"
+      DB_NAME: lmsdb
+      DB_USER: lms
+      DB_PASSWORD_FILE: /run/secrets/db_password
+      JWT_SECRET_FILE: /run/secrets/jwt_secret
+      DEMO_PASSWORD_FILE: /run/secrets/demo_password
+      INSTANCE_NAME: backend1
+      COOKIE_SECURE: "false" # Solo HTTP localhost; cambiar a true detrás de HTTPS.
+    secrets: [db_password, jwt_secret, demo_password]
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      backend:
+        ipv4_address: 172.16.0.66
+      datos:
+        ipv4_address: 172.16.0.163
+    expose: ["5000"]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:5000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 4s
+      start_period: 20s
+      retries: 10
+    restart: unless-stopped
+
+  backend2:
+    user: "1000:1000"
+    image: lms-semestral-8410-backend:local
+    pull_policy: never
+    environment:
+      DB_HOST: db
+      DB_PORT: "5432"
+      DB_NAME: lmsdb
+      DB_USER: lms
+      DB_PASSWORD_FILE: /run/secrets/db_password
+      JWT_SECRET_FILE: /run/secrets/jwt_secret
+      DEMO_PASSWORD_FILE: /run/secrets/demo_password
+      INSTANCE_NAME: backend2
+      COOKIE_SECURE: "false"
+    secrets: [db_password, jwt_secret, demo_password]
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      backend:
+        ipv4_address: 172.16.0.67
+      datos:
+        ipv4_address: 172.16.0.164
+    expose: ["5000"]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:5000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 4s
+      start_period: 20s
+      retries: 10
+    restart: unless-stopped
+
+  frontend1:
+    build: ./frontend
+    image: lms-semestral-8410-frontend:local
+    expose: ["3000"]
+    networks:
+      frontend:
+        ipv4_address: 172.16.0.2
+    restart: unless-stopped
+
+  frontend2:
+    image: lms-semestral-8410-frontend:local
+    pull_policy: never
+    expose: ["3000"]
+    networks:
+      frontend:
+        ipv4_address: 172.16.0.3
+    restart: unless-stopped
+
+  proxy:
+    image: nginx:1.27-alpine
+    ports:
+      - "127.0.0.1:${LMS_HTTP_PORT:-18090}:80"
+    volumes:
+      - ./infra/proxy/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      frontend1:
+        condition: service_healthy
+      frontend2:
+        condition: service_healthy
+      backend1:
+        condition: service_healthy
+      backend2:
+        condition: service_healthy
+    networks:
+      dmz:
+        ipv4_address: 172.16.0.130
+      frontend:
+        ipv4_address: 172.16.0.4
+      backend:
+        ipv4_address: 172.16.0.68
+    restart: unless-stopped
+
+  dns:
+    build: ./infra/dns
+    image: lms-semestral-8410-dns:local
+    networks:
+      frontend:
+        ipv4_address: 172.16.0.5
+      backend:
+        ipv4_address: 172.16.0.70
+    restart: unless-stopped
+
+  bastion:
+    profiles: [seguridad]
+    build: ./infra/bastion
+    image: lms-semestral-8410-bastion:local
+    ports:
+      - "127.0.0.1:${LMS_SSH_PORT:-18222}:22"
+    secrets: [authorized_keys]
+    networks:
+      dmz:
+        ipv4_address: 172.16.0.131
+      backend:
+        ipv4_address: 172.16.0.71
+    restart: unless-stopped
+
+  monitor:
+    profiles: [monitoreo]
+    build: ./infra/monitor
+    image: lms-semestral-8410-monitor:local
+    network_mode: "service:backend1"
+    depends_on:
+      backend1:
+        condition: service_healthy
+    cap_add: [NET_RAW, NET_ADMIN]
+    restart: "no"
+
+networks:
+  dmz:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.16.0.128/27
+          gateway: 172.16.0.129
+  frontend:
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.16.0.0/26
+          gateway: 172.16.0.1
+  backend:
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.16.0.64/26
+          gateway: 172.16.0.65
+  datos:
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.16.0.160/28
+          gateway: 172.16.0.161
+
+volumes:
+  pgdata:
+
+secrets:
+  db_password:
+    file: ./secrets/db_password.txt
+  jwt_secret:
+    file: ./secrets/jwt_secret.txt
+  demo_password:
+    file: ./secrets/demo_password.txt
+  authorized_keys:
+    file: ./secrets/authorized_keys
