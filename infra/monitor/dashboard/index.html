@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>AulaNexo · Centro de monitoreo</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <div class="page">
+    <header class="header">
+      <div class="identity">
+        <div class="mark" aria-hidden="true">A<span>+</span></div>
+        <div><div class="overline">AULANEXO / INFRAESTRUCTURA</div><h1>Centro de monitoreo</h1><p>Contenedores, rendimiento y tráfico de red en tiempo real</p></div>
+      </div>
+      <div class="header-right">
+        <div id="conn-status" class="connected"><span class="led"></span><span>Conectando...</span></div>
+        <div class="last-update"><span>Última actualización</span><strong id="last-update">—</strong></div>
+      </div>
+    </header>
+
+    <main>
+      <section class="stats-grid" aria-label="Resumen de infraestructura">
+        <article class="stat-card"><div class="stat-title"><span class="metric-icon">▤</span> Servicios activos</div><div class="stat-main"><strong id="s-active">—</strong><span class="stat-context" id="s-total">de —</span></div><div class="stat-foot">Contenedores del proyecto</div></article>
+        <article class="stat-card"><div class="stat-title"><span class="metric-icon">◌</span> Consumo de CPU</div><div class="stat-main"><strong id="s-cpu">—</strong><span class="stat-context">%</span></div><div class="stat-foot">Suma de uso por contenedor</div></article>
+        <article class="stat-card"><div class="stat-title"><span class="metric-icon">▥</span> Memoria en uso</div><div class="stat-main"><strong id="s-memory">—</strong><span class="stat-context">MiB</span></div><div class="stat-foot">Memoria de contenedores activos</div></article>
+        <article class="stat-card accent"><div class="stat-title"><span class="metric-icon">↕</span> Tráfico de red</div><div class="stat-main compact"><strong id="s-net-rx">—</strong><span class="stat-context">RX</span><strong id="s-net-tx">—</strong><span class="stat-context">TX</span></div><div class="stat-foot">Velocidad de entrada / salida</div></article>
+      </section>
+
+      <section class="two-column">
+        <article class="panel chart-panel">
+          <div class="panel-titlebar"><div><span class="eyebrow">ANÁLISIS EN VIVO</span><h2>Tráfico de los contenedores</h2><p>Datos recibidos y enviados por segundo</p></div><div class="legend"><span><i class="swatch rx"></i> Recibido</span><span><i class="swatch tx"></i> Enviado</span></div></div>
+          <div class="chart" role="img" aria-label="Gráfica en vivo de velocidad de entrada y salida">
+            <svg viewBox="0 0 800 232" preserveAspectRatio="none" aria-hidden="true"><g class="grid-lines"><path d="M0 20 H800 M0 72 H800 M0 124 H800 M0 176 H800 M0 228 H800"/></g><path class="line-area rx-area" id="rx-area"/><path class="line-area tx-area" id="tx-area"/><path class="line rx-line" id="rx-line"/><path class="line tx-line" id="tx-line"/></svg>
+            <div class="axis-label" id="chart-scale">Esperando métricas…</div>
+          </div>
+          <div class="chart-footer"><span>Actualización automática cada 4 segundos</span><span id="data-points">0 muestras</span></div>
+        </article>
+        <article class="panel zones-panel">
+          <div class="panel-titlebar"><div><span class="eyebrow">SEGMENTACIÓN</span><h2>Redes de AulaNexo</h2><p>Subredes Docker y gateways</p></div></div>
+          <div id="network-list" class="network-list"><div class="placeholder">Buscando las redes...</div></div>
+        </article>
+      </section>
+
+      <section class="panel containers-panel">
+        <div class="panel-titlebar"><div><span class="eyebrow">ESTADO OPERATIVO</span><h2>Contenedores Docker</h2><p>Recursos, estado y volumen de tráfico por servicio</p></div><div class="summary-pill" id="health-summary">Cargando servicios</div></div>
+        <div class="table-scroll"><table><thead><tr><th>Servicio</th><th>Estado</th><th>CPU</th><th>Memoria</th><th>RX total</th><th>TX total</th><th>Velocidad RX / TX</th></tr></thead><tbody id="container-rows"><tr><td colspan="7" class="placeholder">Leyendo estadísticas de Docker…</td></tr></tbody></table></div>
+      </section>
+
+      <section class="panel packet-panel">
+        <div class="panel-titlebar"><div><span class="eyebrow">PAQUETES EN LA RED</span><h2>Captura con tcpdump</h2><p>Encabezados TCP/UDP observados desde el espacio de red de <strong>backend1</strong></p></div><div class="live-pill"><span class="live-dot"></span> EN DIRECTO</div></div>
+        <div class="terminal-top"><span class="terminal-dots">● ● ●</span><span>tráfico visible desde backend1 · sin contenido de paquetes</span></div>
+        <pre id="packet-output" class="packet-output">Esperando paquetes de red…</pre>
+        <div class="packet-footer"><span>Para generar tráfico: <code>curl http://127.0.0.1:18090/api/health</code></span><span id="packet-count">—</span></div>
+      </section>
+      <footer class="footer"><span>AulaNexo · Proyecto semestral de Redes de Computadoras</span><span>Monitor integrado · 127.0.0.1:18090/monitor/</span></footer>
+    </main>
+  </div>
+</body>
+</html>
