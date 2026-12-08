@@ -4,9 +4,9 @@
 
 ## 1. Presentación del proyecto
 
-Desarrollamos **AulaNexo**, una plataforma web académica de gestión de cursos que utilizamos como caso práctico para desplegar y evaluar una infraestructura de redes con Docker. Nuestro propósito principal en este semestral es demostrar la comunicación y la separación entre servicios, la resolución de nombres, el acceso administrativo seguro, el monitoreo y el balanceo de carga.
+Desarrollamos **AulaNexo**, una plataforma web académica de gestión de cursos que utilizamos como caso práctico para desplegar y evaluar una infraestructura de redes con Docker. Nuestro propósito principal en este semestral es demostrar la comunicación y la separación entre servicios, la resolución de nombres, el acceso administrativo seguro, el monitoreo centralizado y el balanceo de carga.
 
-La aplicación contempla usuarios con roles de estudiante, docente y administrador, además de cursos, matrículas, lecciones, progreso y calificaciones. La desplegamos localmente en nuestra computadora Ubuntu de pruebas, identificada como **Kellymon**. No presentamos este entorno como una instalación pública o de producción.
+La aplicación contempla usuarios con roles de estudiante, docente y administrador, además de cursos, matrículas, lecciones, progreso y calificaciones. La desplegamos en un **entorno local de pruebas con Ubuntu**. No presentamos este entorno como una instalación pública o de producción.
 
 ## 2. Tecnologías utilizadas
 
@@ -19,13 +19,13 @@ La aplicación contempla usuarios con roles de estudiante, docente y administrad
 | Redes                 | Docker Compose, redes bridge e IPAM | Definimos cuatro subredes y direcciones IPv4.                                 |
 | DNS interno           | dnsmasq                             | Resolvemos los nombres del dominio interno `lms.internal`.                    |
 | Acceso administrativo | OpenSSH y llaves Ed25519            | Entramos al bastión y realizamos un salto SSH hacia un servidor interno.      |
-| Monitoreo             | tcpdump                             | Capturamos paquetes entre el backend y PostgreSQL.                            |
+| Monitoreo             | Panel web, API de Docker y tcpdump   | Consultamos estado, CPU, memoria y tráfico RX/TX de los contenedores; capturamos paquetes visibles desde `backend1`. |
 | Control de versiones  | Git                                 | Mantenemos un repositorio exclusivo para AulaNexo.                            |
 
 ## 3. Arquitectura implementada
 
 ```text
-Navegador de Kellymon
+Navegador del entorno de pruebas
 http://127.0.0.1:18090
          |
          v
@@ -54,9 +54,13 @@ DMZ: 172.16.0.131  <-->  Backend: 172.16.0.71
 
 DNS INTERNO
 Frontend: 172.16.0.5  |  Backend: 172.16.0.70
+
+MONITOR
+Panel: http://127.0.0.1:18090/monitor/
+Métricas: API de Docker  |  tcpdump: espacio de red de backend1
 ```
 
-El proxy se conecta a las redes necesarias para llegar al frontend y a la API. Las dos réplicas de la API tienen una interfaz adicional en la red de datos. El bastión se conecta a DMZ y Backend, pero no directamente a Datos. El servidor `ssh-interno` permanece en Backend y no publica el puerto SSH en Kellymon.
+El proxy se conecta a las redes necesarias para llegar al frontend y a la API. Las dos réplicas de la API tienen una interfaz adicional en la red de datos. El bastión se conecta a DMZ y Backend, pero no directamente a Datos. El servidor `ssh-interno` permanece en Backend y no publica el puerto SSH en el equipo anfitrión.
 
 ### 3.1. Direccionamiento VLSM
 
@@ -84,9 +88,9 @@ En Docker, las redes Frontend, Backend y Datos tienen `internal: true`; la DMZ n
 | PostgreSQL           | 5432/TCP                | Sin puerto publicado |
 | DNS                  | 53/TCP y UDP            | Sin puerto publicado |
 | Servidor SSH interno | 22/TCP                  | Sin puerto publicado |
-| Monitor              | No requiere publicación | Sin puerto publicado |
+| Monitor (`monitor`)  | 8080/TCP interno        | Mediante NGINX: `127.0.0.1:18090/monitor/` |
 
-Los puertos `18090` y `18222` se vinculan a `127.0.0.1`, por lo que los utilizamos desde Kellymon. No hemos habilitado acceso público a la plataforma ni HTTPS.
+Los puertos `18090` y `18222` se vinculan a `127.0.0.1` y se utilizan desde el **equipo anfitrión**. El panel de monitoreo se publica mediante una ruta del mismo proxy HTTP; el contenedor `monitor` no publica un puerto adicional. No hemos habilitado acceso público a la plataforma ni HTTPS.
 
 ## 4. Servicios desplegados
 
@@ -103,7 +107,7 @@ En la auditoría de Docker Compose comprobamos **10 contenedores en ejecución**
 | `dns`         | dnsmasq                     | `Up`             |
 | `bastion`     | Acceso SSH a la red interna | `Up`             |
 | `ssh-interno` | Destino para salto SSH      | `Up`             |
-| `monitor`     | Captura de paquetes         | `Up`             |
+| `monitor`     | Panel de métricas y tcpdump | `Up`             |
 
 Los servicios sin indicador `healthy` estaban en ejecución, aunque su salida no mostraba un healthcheck. La auditoría también confirmó que el archivo Compose combinado era válido.
 
@@ -113,7 +117,7 @@ Los servicios sin indicador `healthy` estaban en ejecución, aunque su salida no
 
 Para instalar nuestra infraestructura desde el código fuente necesitamos Ubuntu con Docker Engine y Docker Compose v2, además de Bash, OpenSSL y un cliente OpenSSH con `ssh-keygen`. La construcción inicial de las imágenes puede requerir conexión para descargar imágenes y dependencias. Los comandos de pruebas utilizan también `curl` y, en algunas comprobaciones, la imagen `busybox:1.36`.
 
-**Ruta utilizada en nuestra computadora:** `~/Plataforma_Cursos_LMS`.
+**Ruta local de referencia:** `~/Plataforma_Cursos_LMS` (adaptar al directorio donde se clone el repositorio).
 
 ### 5.2. Preparación inicial
 
@@ -185,7 +189,7 @@ En nuestra prueba obtuvimos **HTTP 200** para la página y esta respuesta de la 
 {"ok":true,"service":"aulanexo-api","db":"connected"}
 ```
 
-La aplicación web se abre localmente en **http://127.0.0.1:18090**.
+La aplicación web se abre localmente en **http://127.0.0.1:18090** y el panel de monitoreo en **http://127.0.0.1:18090/monitor/**. Ambos accesos requieren que el stack esté iniciado.
 
 ## 6. Pruebas de red que realizamos
 
@@ -269,7 +273,7 @@ ssh \
 
 ### 6.4. Monitoreo de tráfico con tcpdump
 
-El contenedor `monitor` comparte el espacio de red de `backend1`. Capturamos tráfico TCP entre `172.16.0.163` (interfaz de Datos de backend1) y `172.16.0.162:5432` (PostgreSQL).
+El contenedor `monitor` comparte el espacio de red de `backend1` mediante `network_mode: "service:backend1"`. Desde ese espacio observamos, entre otros paquetes, tráfico TCP entre `172.16.0.163` (interfaz de Datos de backend1) y `172.16.0.162:5432` (PostgreSQL). El proceso de captura también registra líneas recientes de paquetes para mostrarlas en el panel; **no equivale a capturar todo el tráfico de las cuatro subredes**.
 
 ```bash
 cd ~/Plataforma_Cursos_LMS
@@ -318,6 +322,35 @@ done
 
 La distribución 5/5 corresponde a esa prueba de diez peticiones; no la presentamos como una garantía de distribución idéntica bajo todas las cargas.
 
+### 6.7. Panel integrado de monitoreo
+
+Mejoramos **el contenedor `monitor` existente** para incorporar una interfaz web; no añadimos un undécimo contenedor. El panel permite consultar:
+
+- El estado de los servicios de AulaNexo y sus comprobaciones de salud, cuando están disponibles.
+- El consumo de CPU y memoria por contenedor.
+- El tráfico de red recibido y enviado (RX/TX), incluyendo tasas y una gráfica temporal.
+- Las redes Docker del proyecto, sus subredes, gateways y carácter interno.
+- Líneas recientes de paquetes recogidas por `tcpdump` desde el espacio de red de `backend1`.
+
+El panel actualiza sus consultas automáticamente aproximadamente **cada cuatro segundos**. Las métricas globales proceden de la **API de Docker**, mientras que la captura de paquetes procede de **`tcpdump`** y está limitada a lo visible desde `backend1`. Por tanto, las estadísticas de todos los contenedores no significan que capturemos todos sus paquetes.
+
+**Acceso al panel desde el equipo anfitrión:**
+
+```text
+http://127.0.0.1:18090/monitor/
+```
+
+**Verificación rápida:**
+
+```bash
+curl -s -o /dev/null -w 'Panel HTTP: %{http_code}\n' http://127.0.0.1:18090/monitor/
+curl -s http://127.0.0.1:18090/monitor/api/metrics
+```
+
+La ruta `/monitor/` se publica mediante `infra/proxy/nginx.conf`, que dirige las peticiones al servicio HTTP interno del monitor en el puerto `8080`. La configuración de Docker está en `compose.yml`; el arranque y la captura están en `infra/monitor/run.sh`, y el panel se implementa dentro de `infra/monitor/dashboard/`.
+
+> **Seguridad:** el monitor accede al socket de Docker del anfitrión para consultar métricas. Montar ese socket como solo lectura **no elimina sus privilegios**; por eso el panel se mantiene limitado al entorno local de pruebas y no se debe exponer públicamente sin controles adicionales.
+
 ## 7. Aplicación y cuentas de demostración
 
 Contamos con perfiles de prueba descritos en la versión inicial del proyecto:
@@ -363,6 +396,13 @@ Plataforma_Cursos_LMS/
 │   ├── bastion/
 │   ├── dns/
 │   ├── monitor/
+│   │   ├── Dockerfile
+│   │   ├── run.sh
+│   │   └── dashboard/
+│   │       ├── app.js
+│   │       ├── index.html
+│   │       ├── server.py
+│   │       └── style.css
 │   └── proxy/
 ├── scripts/
 │   ├── preparar.sh
@@ -380,9 +420,9 @@ La carpeta `secrets/` contiene además archivos locales que ignoramos en Git; en
 - Mantenemos los secretos y las llaves SSH privadas en archivos locales ignorados mediante `.gitignore`, junto con `.env`.
 - Comprobamos con `git check-ignore` la exclusión de `secrets/id_ed25519_lms`, `secrets/db_password.txt`, `secrets/jwt_secret.txt` y el respaldo de `dnsmasq.conf`.
 - Antes del primer commit verificamos que Git solo detectaba `secrets/.gitkeep` dentro de `secrets/`.
-- Creamos un **repositorio Git exclusivo para AulaNexo**, ubicado en `/home/kellymon/Plataforma_Cursos_LMS`, separado del repositorio que existía en la carpeta personal.
+- Mantenemos **AulaNexo en un repositorio Git independiente** dentro del directorio del proyecto, para no mezclar archivos de otros trabajos.
 - Registramos el primer commit local: `2e329be` — `Inicializar AulaNexo con infraestructura de redes`.
-- Al cerrar la auditoría de Git, el árbol de trabajo estaba limpio. **No hemos confirmado una publicación remota del repositorio.**
+- Enlace del repositorio compartido por el equipo: [Plataforma_Cursos_LMS en GitHub](https://github.com/Kellymon-xd/Plataforma_Cursos_LMS). Antes de la entrega comprobamos que la versión actual del código y la documentación estén sincronizadas con el remoto.
 - PostgreSQL no publica el puerto `5432` en el host y, en las pruebas realizadas, frontend y bastión no consiguieron conectarse directamente a él.
 - Ejecutamos el sistema en HTTP sobre loopback para demostración local. No documentamos TLS/HTTPS como implementado.
 
@@ -402,9 +442,3 @@ docker compose \
 ```
 
 **No ejecutamos `docker compose down -v`**, ya que esa opción elimina los volúmenes declarados y puede causar la pérdida de la base de datos.
-
-
-
-```
-
-```
